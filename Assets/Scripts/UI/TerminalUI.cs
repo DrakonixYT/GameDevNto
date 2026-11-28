@@ -1,317 +1,407 @@
 using System;
 using System.Collections.Generic;
-using UnityEngine;
-using UnityEngine.UI;
-using UnityEngine.EventSystems;
 using HangarGame.Core;
 using HangarGame.Dispatch;
 using HangarGame.Mechs;
 using HangarGame.Repair;
+using UnityEngine;
+using UnityEngine.UI;
 
 namespace HangarGame.UI
 {
-    public class RadarClickHandler : MonoBehaviour, IPointerClickHandler, IPointerDownHandler
+    public class TerminalUI : MonoBehaviour
     {
-        public Action<Vector2> onRadarClick;
-        private RectTransform rect;
-        private Canvas rootCanvas;
+        [Serializable]
+        public class MechSlotView
+        {
+            public Button mainBtn;
+            public Button shieldBtn;
+            public Button recallBtn;
+            public Image mainBg;
+            public Image hpFill;
+            public Image energyFill;
+            public Text title;
+            public Text stats;
+        }
+
+        [Header("Ссылки")]
+        public GameManager game;
+        public HangarMechManager hangar;
+        public DispatchSystem dispatch;
+        public JaegerProject jaeger;
+
+        [Header("Виджеты")]
+        public Text txtRadarTitle;
+        public Text txtBattleLog;
+        public Text txtJaegerInfo;
+        public Button btnBuildJaeger;
+        public Text txtBuildBtn;
+        public Button btnScanThreat;
+        public RectTransform radarArea;
+        public RadarClickHandler radarClick;
+        public Transform markerContainer;
+        public MechSlotView[] slots = new MechSlotView[3];
+
+        private struct MarkerView
+        {
+            public GameObject root;
+            public RectTransform rt;
+            public Image bg;
+            public Image fill;
+            public Text label;
+        }
+
+        private readonly List<MarkerView> mechPool = new List<MarkerView>();
+        private readonly List<MarkerView> enemyPool = new List<MarkerView>();
+        private MarkerView baseMarker;
+        private float refreshTimer;
 
         private void Awake()
         {
-            rect = GetComponent<RectTransform>();
-            rootCanvas = GetComponentInParent<Canvas>();
-        }
-
-        public void OnPointerDown(PointerEventData eventData) { }
-
-        public void OnPointerClick(PointerEventData eventData)
-        {
-            var cam = eventData.pressEventCamera ?? rootCanvas?.worldCamera ?? UnityEngine.Camera.main;
-            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(rect, eventData.position, cam, out var pos))
-            {
-                onRadarClick?.Invoke(pos);
-            }
-        }
-    }
-
-    public class TerminalUI : MonoBehaviour
-    {
-        [Header("Header Info")]
-        [SerializeField] private Text txtRadarTitle;
-        [SerializeField] private Text txtBattleLog;
-        [SerializeField] private Text txtJaegerInfo;
-        [SerializeField] private Button btnBuildJaeger;
-        [SerializeField] private Button btnScanThreat;
-
-        [Header("Radar Screen")]
-        [SerializeField] private RectTransform radarArea;
-        [SerializeField] private RadarClickHandler radarClick;
-        [SerializeField] private GameObject markerPrefab;
-        [SerializeField] private Transform markerContainer;
-
-        [Header("Mech Dock Panel")]
-        [SerializeField] private Button[] btnMechSlots = new Button[3];
-        [SerializeField] private Text[] txtMechSlots = new Text[3];
-        [SerializeField] private Image[] imgMechSlots = new Image[3];
-
-        private readonly List<GameObject> activeMarkers = new List<GameObject>();
-        private Canvas canvas;
-
-        private void Start()
-        {
-            canvas = GetComponent<Canvas>();
-            if (canvas != null && canvas.worldCamera == null)
-            {
-                canvas.worldCamera = UnityEngine.Camera.main;
-            }
-
-            if (btnBuildJaeger != null) btnBuildJaeger.onClick.AddListener(() => { HangarAudioLight.Instance?.PlayClick(); JaegerProject.Instance?.StartNextStage(); });
-            if (btnScanThreat != null) btnScanThreat.onClick.AddListener(() => { HangarAudioLight.Instance?.PlayClick(); DispatchSystem.Instance?.SpawnEnemy(); });
+            game ??= GameManager.Instance ?? FindAnyObjectByType<GameManager>();
+            hangar ??= game?.hangar ?? FindAnyObjectByType<HangarMechManager>();
+            dispatch ??= game?.dispatch ?? FindAnyObjectByType<DispatchSystem>();
+            jaeger ??= game?.jaeger ?? FindAnyObjectByType<JaegerProject>();
 
             if (radarClick != null) radarClick.onRadarClick = OnRadarClicked;
 
-            for (int i = 0; i < btnMechSlots.Length; i++)
+            if (btnBuildJaeger != null)
             {
+                btnBuildJaeger.onClick.RemoveAllListeners();
+                btnBuildJaeger.onClick.AddListener(() =>
+                {
+                    game?.PlaySfx(Sfx.Click);
+                    jaeger?.StartNextStage();
+                    Refresh();
+                });
+            }
+
+            if (btnScanThreat != null)
+            {
+                btnScanThreat.onClick.RemoveAllListeners();
+                btnScanThreat.onClick.AddListener(() =>
+                {
+                    game?.PlaySfx(Sfx.Click);
+                    dispatch?.SpawnEnemy();
+                    Refresh();
+                });
+            }
+
+            for (int i = 0; i < slots.Length; i++)
+            {
+                var s = slots[i];
+                if (s == null) continue;
                 int idx = i;
-                if (btnMechSlots[i] != null) btnMechSlots[i].onClick.AddListener(() => OnMechSlotClicked(idx));
+
+                if (s.mainBtn != null)
+                {
+                    s.mainBtn.onClick.RemoveAllListeners();
+                    s.mainBtn.onClick.AddListener(() => OnSlotClicked(idx));
+                }
+                if (s.shieldBtn != null)
+                {
+                    s.shieldBtn.onClick.RemoveAllListeners();
+                    s.shieldBtn.onClick.AddListener(() => OnShieldClicked(idx));
+                }
+                if (s.recallBtn != null)
+                {
+                    s.recallBtn.onClick.RemoveAllListeners();
+                    s.recallBtn.onClick.AddListener(() => OnRecallClicked(idx));
+                }
             }
         }
+
+        private void Start() => HookEvents(true);
+        private void OnEnable() => HookEvents(true);
+        private void OnDisable() => HookEvents(false);
+
+        private void HookEvents(bool subscribe)
+        {
+            if (game != null)
+            {
+                game.OnResourcesChanged -= OnGameDataChanged;
+                game.OnBaseHpChanged -= OnHpDataChanged;
+                game.OnJaegerProgressChanged -= OnProgressDataChanged;
+                if (subscribe)
+                {
+                    game.OnResourcesChanged += OnGameDataChanged;
+                    game.OnBaseHpChanged += OnHpDataChanged;
+                    game.OnJaegerProgressChanged += OnProgressDataChanged;
+                }
+            }
+            if (dispatch != null)
+            {
+                dispatch.OnRadarChanged -= Refresh;
+                if (subscribe) dispatch.OnRadarChanged += Refresh;
+            }
+            if (subscribe) Refresh();
+        }
+
+        private void OnGameDataChanged(int c, int a) => Refresh();
+        private void OnHpDataChanged(float hp, float max) => Refresh();
+        private void OnProgressDataChanged(float p) => Refresh();
 
         private void Update()
         {
-            var dispatch = DispatchSystem.Instance;
-            var mechMgr = HangarMechManager.Instance;
-            if (dispatch == null || mechMgr == null) return;
+            if (game != null && game.CurrentView != RoomView.DispatchConsole)
+                return;
+
+            refreshTimer += Time.deltaTime;
+            if (refreshTimer >= 0.1f)
+            {
+                refreshTimer = 0f;
+                Refresh();
+            }
+        }
+
+        private void OnSlotClicked(int slotIdx)
+        {
+            if (hangar == null || dispatch == null || slotIdx >= hangar.Mechs.Count) return;
+
+            var mech = hangar.Mechs[slotIdx];
+            game?.PlaySfx(Sfx.Click);
+
+            bool toggleOff = !mech.CanDeploy() || (dispatch.SelectedMechId == mech.id && dispatch.IsDeployMode);
+            dispatch.SelectedMechId = mech.id;
+            dispatch.IsDeployMode = !toggleOff;
+            Refresh();
+        }
+
+        private void OnShieldClicked(int slotIdx)
+        {
+            if (hangar == null || dispatch == null || slotIdx >= hangar.Mechs.Count) return;
+            dispatch.ToggleMechShield(hangar.Mechs[slotIdx].id);
+        }
+
+        private void OnRecallClicked(int slotIdx)
+        {
+            if (hangar == null || dispatch == null || slotIdx >= hangar.Mechs.Count) return;
+            dispatch.RecallMech(hangar.Mechs[slotIdx].id);
+        }
+
+        private Vector2 RadarToUI(Vector2 worldPos)
+        {
+            if (radarArea == null) return worldPos;
+            float sx = Mathf.Max(0.1f, (radarArea.rect.width - 130f) / 900f);
+            float sy = Mathf.Max(0.1f, (radarArea.rect.height - 64f) / 480f);
+            return new Vector2(worldPos.x * sx, worldPos.y * sy);
+        }
+
+        private Vector2 UIToRadar(Vector2 localPos)
+        {
+            if (radarArea == null) return localPos;
+            float sx = Mathf.Max(0.1f, (radarArea.rect.width - 130f) / 900f);
+            float sy = Mathf.Max(0.1f, (radarArea.rect.height - 64f) / 480f);
+            return new Vector2(Mathf.Clamp(localPos.x / sx, -440f, 440f), Mathf.Clamp(localPos.y / sy, -235f, 235f));
+        }
+
+        public void OnRadarClicked(Vector2 pos)
+        {
+            if (dispatch == null || hangar == null) return;
+
+            Vector2 mapPos = UIToRadar(pos);
+            if (dispatch.SelectedMechId >= 0)
+            {
+                var mech = hangar.GetMechById(dispatch.SelectedMechId);
+                if (mech != null && dispatch.IsDeployMode && !mech.isDeployed)
+                {
+                    dispatch.DeployMech(mech.id, mapPos);
+                    return;
+                }
+                if (mech != null && mech.isDeployed)
+                {
+                    dispatch.OrderMechMove(mech.id, mapPos);
+                    return;
+                }
+            }
+
+            var nearby = dispatch.GetClosestMech(mapPos, 65f);
+            if (nearby != null)
+            {
+                dispatch.SelectedMechId = nearby.id;
+                dispatch.IsDeployMode = false;
+                game?.PlaySfx(Sfx.Click);
+                Refresh();
+            }
+        }
+
+        public void Refresh()
+        {
+            if (dispatch == null) return;
 
             if (txtRadarTitle != null)
             {
-                int enemyCount = dispatch.Enemies.Count;
-                if (enemyCount > 0)
-                {
-                    txtRadarTitle.text = $"🚨 БОЕВАЯ ТРЕВОГА: В СЕКТОРЕ ОБНАРУЖЕНО {enemyCount} ВРАГОВ!";
-                    txtRadarTitle.color = Color.red;
-                }
-                else
-                {
-                    txtRadarTitle.text = "СЕКТОР-7: РАДАР СКАНИРУЕТ ПЕРИМЕТР [УГРОЗ НЕТ]";
-                    txtRadarTitle.color = Color.cyan;
-                }
+                int enemies = dispatch.Enemies.Count;
+                float baseHp = game != null ? game.BaseHp : 100f;
+                txtRadarTitle.text = enemies > 0
+                    ? $"РАДАР ОБОРОНЫ   •   УГРОЗ: {enemies}   •   БАЗА: {baseHp:F0}%"
+                    : $"РАДАР ОБОРОНЫ   •   ПЕРИМЕТР ЧИСТ   •   БАЗА: {baseHp:F0}%";
+                txtRadarTitle.color = enemies > 0 ? UITheme.AccentAmber : UITheme.TextMain;
             }
 
-            if (txtBattleLog != null) txtBattleLog.text = dispatch.LastBattleLog;
+            if (txtJaegerInfo != null && jaeger != null)
+                txtJaegerInfo.text = jaeger.IsComplete ? "Егерь 5/5" : $"Егерь {jaeger.CurrentStage}/{jaeger.TotalStages}";
 
-            if (txtJaegerInfo != null && JaegerProject.Instance != null)
-                txtJaegerInfo.text = JaegerProject.Instance.GetNextStageInfo();
-
-            if (btnBuildJaeger != null && JaegerProject.Instance != null)
-                btnBuildJaeger.interactable = JaegerProject.Instance.CanStartNext();
-
-            UpdateMechSlots(dispatch, mechMgr);
-            UpdateRadarMarkers(dispatch, mechMgr);
-            CheckDirectRadarRaycast(dispatch);
-        }
-
-        private void CheckDirectRadarRaycast(DispatchSystem dispatch)
-        {
-            if (radarArea == null) return;
-
-            bool clk = false;
-#if ENABLE_INPUT_SYSTEM
-            if (UnityEngine.InputSystem.Mouse.current != null)
-                clk = UnityEngine.InputSystem.Mouse.current.leftButton.wasPressedThisFrame;
-#else
-            clk = Input.GetMouseButtonDown(0);
-#endif
-            if (!clk) return;
-
-            Vector2 mPos = Vector2.zero;
-#if ENABLE_INPUT_SYSTEM
-            if (UnityEngine.InputSystem.Mouse.current != null)
-                mPos = UnityEngine.InputSystem.Mouse.current.position.ReadValue();
-#else
-            mPos = Input.mousePosition;
-#endif
-            var cam = canvas != null ? canvas.worldCamera : UnityEngine.Camera.main;
-            if (cam == null) cam = UnityEngine.Camera.main;
-            if (cam == null) return;
-
-            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(radarArea, mPos, cam, out var localPos))
+            if (btnBuildJaeger != null && jaeger != null)
             {
-                Rect r = radarArea.rect;
-                if (r.Contains(localPos))
+                bool canBuild = jaeger.CanStartNext();
+                btnBuildJaeger.interactable = canBuild;
+                var img = btnBuildJaeger.GetComponent<Image>();
+                if (img != null)
+                    img.color = jaeger.IsComplete ? UITheme.AccentGreen : (canBuild ? UITheme.AccentTeal : UITheme.BgCard);
+                if (txtBuildBtn != null)
                 {
-                    OnRadarClicked(localPos);
-                }
-            }
-        }
-
-        private void UpdateMechSlots(DispatchSystem dispatch, HangarMechManager mechMgr)
-        {
-            for (int i = 0; i < btnMechSlots.Length; i++)
-            {
-                if (i >= mechMgr.Mechs.Count) continue;
-                var mech = mechMgr.Mechs[i];
-                if (mech == null) continue;
-
-                var btn = btnMechSlots[i];
-                var txt = txtMechSlots[i];
-                var img = imgMechSlots[i];
-
-                bool isSelectedForDeploy = dispatch.IsDeployMode && dispatch.SelectedMechId == mech.id;
-
-                if (mech.isDeployed)
-                {
-                    if (img != null) img.color = new Color(0.85f, 0.25f, 0.15f, 0.95f);
-                    if (txt != null) txt.text = $"[ {mech.mechName} ]\nВ БОЮ: {mech.currentHp:F0}% HP\nКЛИК: ОТОЗВАТЬ В АНГАР";
-                    if (btn != null) btn.interactable = true;
-                }
-                else if (isSelectedForDeploy)
-                {
-                    float p = Mathf.PingPong(Time.time * 4f, 1f);
-                    if (img != null) img.color = Color.Lerp(Color.yellow, Color.cyan, p);
-                    if (txt != null) txt.text = $"[ ВЫСАДКА: {mech.mechName} ]\nКЛИКНИТЕ РАДАР (или кнопку)\nДЛЯ ВЫСАДКИ В БОЙ";
-                    if (btn != null) btn.interactable = true;
-                }
-                else if (mech.CanDeploy())
-                {
-                    if (img != null) img.color = new Color(0.12f, 0.45f, 0.35f, 0.9f);
-                    if (txt != null) txt.text = $"[ {mech.mechName} ]\nГОТОВ: {mech.currentHp:F0}% HP\nКЛИК: ВЫСАДИТЬ НА ПОЛЕ";
-                    if (btn != null) btn.interactable = true;
-                }
-                else
-                {
-                    if (img != null) img.color = new Color(0.3f, 0.15f, 0.15f, 0.75f);
-                    if (txt != null) txt.text = $"[ {mech.mechName} ]\nРАЗОБРАН НА ВЕРСТАКЕ!\nТребуется ремонт модулей";
-                    if (btn != null) btn.interactable = false;
-                }
-            }
-        }
-
-        private void OnMechSlotClicked(int index)
-        {
-            var dispatch = DispatchSystem.Instance;
-            var mechMgr = HangarMechManager.Instance;
-            if (dispatch == null || mechMgr == null || index < 0 || index >= mechMgr.Mechs.Count) return;
-
-            var mech = mechMgr.Mechs[index];
-            if (mech.isDeployed)
-            {
-                dispatch.RecallMech(mech.id);
-                dispatch.SelectedMechId = -1;
-                dispatch.IsDeployMode = false;
-            }
-            else if (mech.CanDeploy())
-            {
-                if (dispatch.IsDeployMode && dispatch.SelectedMechId == mech.id)
-                {
-                    dispatch.DeployMech(mech.id, new Vector2(0f, -80f));
-                    dispatch.IsDeployMode = false;
-                    dispatch.SelectedMechId = -1;
-                }
-                else
-                {
-                    dispatch.SelectedMechId = mech.id;
-                    dispatch.IsDeployMode = true;
-                    HangarAudioLight.Instance?.PlayBolt();
-                }
-            }
-        }
-
-        private void OnRadarClicked(Vector2 pos)
-        {
-            var dispatch = DispatchSystem.Instance;
-            if (dispatch == null) return;
-
-            if (dispatch.IsDeployMode && dispatch.SelectedMechId >= 0)
-            {
-                dispatch.DeployMech(dispatch.SelectedMechId, pos);
-                dispatch.IsDeployMode = false;
-                dispatch.SelectedMechId = -1;
-            }
-            else if (dispatch.SelectedMechId >= 0)
-            {
-                dispatch.OrderMechMove(dispatch.SelectedMechId, pos);
-            }
-        }
-
-        private void UpdateRadarMarkers(DispatchSystem dispatch, HangarMechManager mechMgr)
-        {
-            if (radarArea == null || markerContainer == null) return;
-
-            int neededMarkers = dispatch.Enemies.Count;
-            foreach (var m in mechMgr.Mechs) if (m.isDeployed) neededMarkers++;
-
-            while (activeMarkers.Count < neededMarkers)
-            {
-                GameObject marker = InstantiateMarker();
-                activeMarkers.Add(marker);
-            }
-
-            int markerIdx = 0;
-
-            foreach (var enemy in dispatch.Enemies)
-            {
-                var m = activeMarkers[markerIdx++];
-                m.SetActive(true);
-                m.GetComponent<RectTransform>().anchoredPosition = enemy.position;
-                var img = m.GetComponent<Image>();
-                if (img != null) img.color = Color.red;
-                var txt = m.GetComponentInChildren<Text>();
-                if (txt != null) txt.text = $"● {enemy.name}\n[{enemy.hp:F0} HP]";
-            }
-
-            foreach (var mech in mechMgr.Mechs)
-            {
-                if (!mech.isDeployed) continue;
-                var m = activeMarkers[markerIdx++];
-                m.SetActive(true);
-                m.GetComponent<RectTransform>().anchoredPosition = mech.battlefieldPos;
-                var img = m.GetComponent<Image>();
-                if (img != null) img.color = (dispatch.SelectedMechId == mech.id) ? Color.yellow : mech.themeColor;
-                var txt = m.GetComponentInChildren<Text>();
-                if (txt != null) txt.text = $"▲ {mech.mechName}\n[{mech.currentHp:F0} HP]";
-
-                int mechId = mech.id;
-                var btn = m.GetComponent<Button>();
-                if (btn != null)
-                {
-                    btn.onClick.RemoveAllListeners();
-                    btn.onClick.AddListener(() =>
+                    if (jaeger.IsComplete)
+                        txtBuildBtn.text = "Егерь готов";
+                    else
                     {
-                        dispatch.SelectedMechId = mechId;
-                        dispatch.IsDeployMode = false;
-                        HangarAudioLight.Instance?.PlayClick();
-                    });
+                        int s = jaeger.CurrentStage;
+                        txtBuildBtn.text = $"Собрать: {jaeger.GetStageName(s)}";
+                        txtBuildBtn.color = canBuild ? UITheme.TextMain : UITheme.TextMuted;
+                    }
                 }
             }
 
-            for (int i = markerIdx; i < activeMarkers.Count; i++)
+            if (txtBattleLog != null)
+                txtBattleLog.text = dispatch.LastBattleLog;
+
+            UpdateSlots();
+            UpdateRadarMarkers();
+        }
+
+        private void UpdateSlots()
+        {
+            if (hangar == null) return;
+
+            for (int i = 0; i < slots.Length; i++)
             {
-                activeMarkers[i].SetActive(false);
+                var slot = slots[i];
+                if (slot == null) continue;
+                if (i >= hangar.Mechs.Count)
+                {
+                    if (slot.mainBtn != null) slot.mainBtn.gameObject.SetActive(false);
+                    continue;
+                }
+
+                var m = hangar.Mechs[i];
+                bool selected = dispatch.SelectedMechId == m.id;
+                bool damagedParts = m.HasMissingOrDetachedParts();
+
+                if (slot.mainBg != null)
+                {
+                    if (selected && dispatch.IsDeployMode) slot.mainBg.color = UITheme.AccentAmber;
+                    else if (selected) slot.mainBg.color = UITheme.AccentTeal;
+                    else if (m.isDeployed) slot.mainBg.color = UITheme.AccentGreen;
+                    else if (damagedParts) slot.mainBg.color = UITheme.AccentRed;
+                    else slot.mainBg.color = UITheme.BgHeader;
+                }
+
+                if (slot.title != null)
+                    slot.title.text = $"{m.mechName}  •  {GetMechStatus(m, selected, damagedParts)}";
+
+                if (slot.hpFill != null)
+                {
+                    float hpR = m.GetTotalHpPercent();
+                    slot.hpFill.color = hpR > 0.5f ? UITheme.AccentGreen : (hpR > 0.25f ? UITheme.AccentAmber : UITheme.AccentRed);
+                    UIBuilder.SetBar(slot.hpFill, hpR);
+                }
+
+                if (slot.energyFill != null)
+                    UIBuilder.SetBar(slot.energyFill, m.maxEnergy > 0f ? m.currentEnergy / m.maxEnergy : 0f);
+
+                if (slot.stats != null)
+                    slot.stats.text = $"ХП {m.HpPercent:F0}%     ЭН {m.currentEnergy:F0}%";
+
+                if (slot.shieldBtn != null)
+                {
+                    slot.shieldBtn.gameObject.SetActive(m.isDeployed);
+                    slot.shieldBtn.interactable = m.isDeployed;
+                    var img = slot.shieldBtn.GetComponent<Image>();
+                    if (img != null) img.color = m.isShieldActive ? UITheme.AccentAmber : UITheme.AccentTeal;
+                    var st = slot.shieldBtn.GetComponentInChildren<Text>();
+                    if (st != null) st.text = m.isShieldActive ? "Щит: ВКЛ" : "Щит";
+                }
+
+                if (slot.recallBtn != null)
+                {
+                    slot.recallBtn.gameObject.SetActive(m.isDeployed);
+                    slot.recallBtn.interactable = m.isDeployed && !m.isReturning;
+                    var img = slot.recallBtn.GetComponent<Image>();
+                    if (img != null) img.color = !m.isReturning ? UITheme.AccentRed : UITheme.BgRecessed;
+                    var rt = slot.recallBtn.GetComponentInChildren<Text>();
+                    if (rt != null) rt.text = m.isReturning ? "Отходит" : "На базу";
+                }
             }
         }
 
-        private GameObject InstantiateMarker()
+        private string GetMechStatus(MechUnit m, bool selected, bool damagedParts)
         {
-            GameObject m = new GameObject("Radar_Marker");
-            m.transform.SetParent(markerContainer, false);
-            var r = m.AddComponent<RectTransform>();
-            r.sizeDelta = new Vector2(160f, 45f);
-            var img = m.AddComponent<Image>();
-            img.color = Color.red;
-            m.AddComponent<Button>();
+            if (m.isReturning) return "Отходит";
+            if (m.isDeployed) return "В бою";
+            if (selected && dispatch.IsDeployMode) return "Укажите точку";
+            if (damagedParts) return "Нужен ремонт";
+            return m.CanDeploy() ? "Готов" : "Разряд / крит.";
+        }
 
-            Font font = Font.CreateDynamicFontFromOSFont("Arial", 12) ?? Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            GameObject tObj = new GameObject("Txt");
-            tObj.transform.SetParent(m.transform, false);
-            var tr = tObj.AddComponent<RectTransform>();
-            tr.sizeDelta = new Vector2(160f, 45f);
-            var txt = tObj.AddComponent<Text>();
-            txt.font = font;
-            txt.fontSize = 12;
-            txt.alignment = TextAnchor.MiddleCenter;
-            txt.color = Color.white;
-            return m;
+        private void UpdateRadarMarkers()
+        {
+            if (markerContainer == null) return;
+
+            if (baseMarker.root == null)
+            {
+                GameObject go = UIBuilder.Panel(markerContainer, "BaseMarker", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(110f, 22f), UITheme.BgHeader, UITheme.AccentTeal);
+                go.GetComponent<Image>().raycastTarget = false;
+                Text lbl = UIBuilder.Label(go.transform, "Txt", "БАЗА", new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(104f, 18f), 11, UITheme.AccentTeal, null, FontStyle.Bold);
+                baseMarker = new MarkerView { root = go, rt = go.GetComponent<RectTransform>(), label = lbl };
+            }
+            baseMarker.rt.anchoredPosition = RadarToUI(dispatch.BasePosition);
+
+            int mechIdx = 0;
+            if (hangar != null)
+            {
+                foreach (var m in hangar.Mechs)
+                {
+                    if (m == null || !m.isDeployed) continue;
+                    var view = GetOrCreateMarker(mechPool, mechIdx++, true);
+                    view.root.SetActive(true);
+                    view.rt.anchoredPosition = RadarToUI(m.battlefieldPos);
+                    view.bg.color = m.isShieldActive ? UITheme.AccentAmber : (dispatch.SelectedMechId == m.id ? UITheme.AccentTeal : UITheme.AccentGreen);
+                    view.label.text = m.mechName.Split(' ')[0];
+                    UIBuilder.SetBar(view.fill, m.GetTotalHpPercent());
+                }
+            }
+            for (int i = mechIdx; i < mechPool.Count; i++) mechPool[i].root.SetActive(false);
+
+            int enemyCount = dispatch.Enemies.Count;
+            for (int i = 0; i < enemyCount; i++)
+            {
+                var e = dispatch.Enemies[i];
+                var view = GetOrCreateMarker(enemyPool, i, false);
+                view.root.SetActive(true);
+                view.rt.anchoredPosition = RadarToUI(e.position);
+                view.label.text = $"{e.name}\n{e.hp:F0}  •  {e.weakAgainst.ToRu()}";
+                UIBuilder.SetBar(view.fill, e.maxHp > 0f ? e.hp / e.maxHp : 1f);
+            }
+            for (int i = enemyCount; i < enemyPool.Count; i++) enemyPool[i].root.SetActive(false);
+        }
+
+        private MarkerView GetOrCreateMarker(List<MarkerView> pool, int idx, bool isMech)
+        {
+            if (idx < pool.Count) return pool[idx];
+
+            Vector2 size = isMech ? new Vector2(74f, 28f) : new Vector2(124f, 34f);
+            Color bgCol = isMech ? UITheme.AccentTeal : new Color(0.28f, 0.08f, 0.09f, 0.96f);
+            Color border = isMech ? UITheme.TextMain : UITheme.AccentRed;
+
+            GameObject go = UIBuilder.Panel(markerContainer, isMech ? $"MechMarker_{idx}" : $"EnemyMarker_{idx}", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, size, bgCol, border);
+            go.GetComponent<Image>().raycastTarget = false;
+
+            Text lbl = UIBuilder.Label(go.transform, "Txt", "", new Vector2(0.5f, 0.5f), new Vector2(0f, 4f), new Vector2(size.x - 6f, isMech ? 16f : 24f), isMech ? 11 : 10, UITheme.TextMain, null, isMech ? FontStyle.Bold : FontStyle.Normal);
+            Image fill = UIBuilder.BarFill(go.transform, "Hp", new Vector2(0.5f, 0f), new Vector2(0f, 3f), new Vector2(size.x - 10f, isMech ? 4f : 3f), UITheme.BgRecessed, isMech ? UITheme.AccentGreen : UITheme.AccentRed);
+
+            var mv = new MarkerView { root = go, rt = go.GetComponent<RectTransform>(), bg = go.GetComponent<Image>(), fill = fill, label = lbl };
+            pool.Add(mv);
+            return mv;
         }
     }
 }

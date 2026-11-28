@@ -1,57 +1,128 @@
-using System;
-using UnityEngine;
-using HangarGame.Core;
+using System.Collections;
 using HangarGame.CameraControl;
+using HangarGame.Core;
+using UnityEngine;
 
 namespace HangarGame.Repair
 {
     public class JaegerProject : MonoBehaviour
     {
-        public static JaegerProject Instance { get; private set; }
-        public int CurrentStage { get; private set; } = 0;
-        public int TotalStages => 4;
+        public GameManager game;
+        public RepairWorkbench workbench;
+        public RoomCamera roomCamera;
+
+        public Transform[] stageVisualParts = new Transform[5];
+        public GameObject[] stageWorkbenchPrefabs = new GameObject[5];
+        public GameObject platePrefab;
+
+        public string[] stageNames = { "Голова", "Левая рука", "Правая рука", "Щит", "Копьё" };
+        public int[] stageCredits = { 160, 210, 260, 330, 420 };
+        public int[] stageAlloy = { 70, 95, 120, 150, 190 };
+
+        public int CurrentStage { get; private set; }
+        public int TotalStages => 5;
         public bool IsComplete => CurrentStage >= TotalStages;
 
-        [SerializeField] private Transform[] stageVisualMarkers;
-        private readonly string[] names = { "Термоядерный Реактор 'Гиперион'", "Титановый Силовой Экзоскелет", "Тяжелый Ионный Излучатель", "Нейро-Командный Шлем 'Апокалипсис'" };
-        private readonly int[] credits = { 150, 200, 250, 300 }, alloys = { 60, 100, 120, 150 };
+        private void Awake()
+        {
+            game ??= GetComponent<GameManager>() ?? FindAnyObjectByType<GameManager>();
+            workbench ??= game?.workbench ?? FindAnyObjectByType<RepairWorkbench>();
+            roomCamera ??= game?.roomCamera ?? FindAnyObjectByType<RoomCamera>();
+        }
 
-        private void Awake() => Instance = this;
+        private void Start()
+        {
+            RefreshVisualStages();
+            if (workbench != null && platePrefab != null)
+                workbench.platePrefab = platePrefab;
+        }
 
-        public void SetMarkers(Transform[] m) { stageVisualMarkers = m; UpdateMarkers(); }
+        public string GetStageName(int idx) => (stageNames != null && idx >= 0 && idx < stageNames.Length) ? stageNames[idx] : $"Этап {idx + 1}";
+        public int GetStageCredits(int idx) => (stageCredits != null && idx >= 0 && idx < stageCredits.Length) ? stageCredits[idx] : 0;
+        public int GetStageAlloy(int idx) => (stageAlloy != null && idx >= 0 && idx < stageAlloy.Length) ? stageAlloy[idx] : 0;
 
-        public string GetNextStageInfo() => IsComplete ? "ПРОЕКТ 'ЕГЕРЬ': 100% (ПОСТРОЕН)" : $"ПРОЕКТ 'ЕГЕРЬ' ({CurrentStage}/4): {names[CurrentStage]} [{credits[CurrentStage]}¢, {alloys[CurrentStage]}т]";
+        public void RefreshVisualStages()
+        {
+            if (stageVisualParts == null) return;
+            for (int i = 0; i < stageVisualParts.Length; i++)
+                if (stageVisualParts[i] != null) stageVisualParts[i].gameObject.SetActive(i < CurrentStage);
+        }
 
-        public bool CanStartNext() => !IsComplete && RepairWorkbench.Instance != null && !RepairWorkbench.Instance.HasItem && GameManager.Instance != null && GameManager.Instance.Credits >= credits[CurrentStage] && GameManager.Instance.Alloy >= alloys[CurrentStage];
+        public bool CanStartNext()
+        {
+            return !IsComplete
+                && workbench != null
+                && !workbench.HasItem
+                && game != null
+                && game.CanAfford(stageCredits[CurrentStage], stageAlloy[CurrentStage]);
+        }
 
         public void StartNextStage()
         {
-            if (!CanStartNext() || !GameManager.Instance.TrySpend(credits[CurrentStage], alloys[CurrentStage])) return;
-            RepairWorkbench.Instance.ReceiveJaegerModule(CreateStageModel(CurrentStage), names[CurrentStage], OnStageCompleted);
+            if (!CanStartNext()) return;
+            if (!game.TrySpend(stageCredits[CurrentStage], stageAlloy[CurrentStage])) return;
+
+            if (platePrefab != null && workbench != null)
+                workbench.platePrefab = platePrefab;
+
+            GameObject model = CreateWorkbenchModel(CurrentStage);
+            workbench?.ReceiveJaegerModule(model, stageNames[CurrentStage], OnStageCompleted);
         }
 
         private void OnStageCompleted()
         {
-            CurrentStage++; UpdateMarkers();
-            HangarAudioLight.Instance?.PlayBolt(); RoomCamera.Instance?.Shake(0.35f, 0.15f);
-            GameManager.Instance?.SetJaegerProgress(CurrentStage / (float)TotalStages);
-            if (IsComplete) { HangarAudioLight.Instance?.PlayVictory(); GameManager.Instance?.TriggerVictory(); }
+            int doneIdx = CurrentStage++;
+            if (stageVisualParts != null && doneIdx < stageVisualParts.Length && stageVisualParts[doneIdx] != null)
+            {
+                var part = stageVisualParts[doneIdx];
+                part.gameObject.SetActive(true);
+                if (Application.isPlaying) StartCoroutine(AnimateStageMount(part));
+            }
+
+            game?.PlaySfx(Sfx.JaegerStage);
+            roomCamera?.Shake(0.32f, 0.14f);
+            game?.SetJaegerProgress(CurrentStage / (float)TotalStages);
+
+            if (IsComplete)
+            {
+                game?.PlaySfx(Sfx.Victory);
+                game?.TriggerVictory();
+            }
         }
 
-        private void UpdateMarkers()
+        private static IEnumerator AnimateStageMount(Transform part)
         {
-            if (stageVisualMarkers == null) return;
-            for (int i = 0; i < stageVisualMarkers.Length; i++) if (stageVisualMarkers[i] != null) stageVisualMarkers[i].gameObject.SetActive(i < CurrentStage);
+            Vector3 targetScale = part.localScale;
+            part.localScale = targetScale * 0.1f;
+
+            float t = 0f;
+            const float dur = 0.4f;
+            while (t < dur && part != null)
+            {
+                t += Time.deltaTime;
+                part.localScale = Vector3.Lerp(targetScale * 0.1f, targetScale, Mathf.SmoothStep(0f, 1f, t / dur));
+                yield return null;
+            }
+            if (part != null) part.localScale = targetScale;
         }
 
-        private GameObject CreateStageModel(int s)
+        private GameObject CreateWorkbenchModel(int stageIndex)
         {
-            GameObject m = new GameObject($"Jaeger_Mod_{s + 1}");
-            if (s == 0) { var c = GameObject.CreatePrimitive(PrimitiveType.Cylinder); c.transform.SetParent(m.transform, false); c.transform.localScale = new Vector3(0.5f, 0.25f, 0.5f); c.GetComponent<Renderer>().material.color = Color.cyan; }
-            else if (s == 1) { var c = GameObject.CreatePrimitive(PrimitiveType.Cube); c.transform.SetParent(m.transform, false); c.transform.localScale = new Vector3(0.7f, 0.4f, 0.4f); c.GetComponent<Renderer>().material.color = new Color(0.3f, 0.35f, 0.4f); }
-            else if (s == 2) { var c = GameObject.CreatePrimitive(PrimitiveType.Cylinder); c.transform.SetParent(m.transform, false); c.transform.localScale = new Vector3(0.25f, 0.7f, 0.25f); c.transform.localRotation = Quaternion.Euler(90f, 0f, 0f); c.GetComponent<Renderer>().material.color = new Color(0.9f, 0.4f, 0.1f); }
-            else { var c = GameObject.CreatePrimitive(PrimitiveType.Cube); c.transform.SetParent(m.transform, false); c.transform.localScale = new Vector3(0.5f, 0.35f, 0.5f); c.GetComponent<Renderer>().material.color = new Color(1f, 0.8f, 0.1f); }
-            return m;
+            GameObject prefab = stageWorkbenchPrefabs != null && stageIndex < stageWorkbenchPrefabs.Length
+                ? stageWorkbenchPrefabs[stageIndex]
+                : null;
+
+            if (prefab != null)
+            {
+                GameObject instance = Instantiate(prefab);
+                instance.name = $"Jaeger_Work_{stageIndex}";
+                return instance;
+            }
+
+            GameObject fallback = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            fallback.name = $"Jaeger_Work_{stageIndex}";
+            fallback.transform.localScale = new Vector3(0.45f, 0.35f, 0.45f);
+            return fallback;
         }
     }
 }

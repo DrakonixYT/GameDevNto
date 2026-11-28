@@ -1,139 +1,231 @@
-using UnityEngine;
-using UnityEngine.UI;
-using HangarGame.Core;
 using HangarGame.CameraControl;
-using HangarGame.Repair;
+using HangarGame.Core;
 using HangarGame.Interaction;
 using HangarGame.Mechs;
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem;
-#endif
+using HangarGame.Repair;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 
 namespace HangarGame.UI
 {
     public class HUDOverlay : MonoBehaviour
     {
-        [Header("Top Bar")]
-        [SerializeField] private Text txtResources;
-        [SerializeField] private Text txtRoomIndicator;
+        [Header("Ссылки")]
+        public GameManager game;
+        public HangarMechManager hangar;
+        public RepairWorkbench workbench;
+        public JaegerProject jaeger;
+        public RoomCamera roomCamera;
+        public PlayerRaycaster raycaster;
 
-        [Header("Navigation Buttons")]
-        [SerializeField] private Button btnTurnLeft;
-        [SerializeField] private Button btnTurnRight;
+        [Header("Виджеты")]
+        public Text txtResources;
+        public Text txtRoomIndicator;
+        public Button btnTurnLeft;
+        public Button btnTurnRight;
+        public GameObject mechSelectPanel;
+        public Button btnPrevMech;
+        public Button btnNextMech;
+        public Button btnRechargeBattery;
+        public Text txtCurrentMech;
+        public Text txtHoverPrompt;
+        public GameObject wbPanel;
+        public Text txtWbTitle;
+        public Text txtWbInfo;
+        public GameObject victoryPanel;
+        public Text txtVicTitle;
+        public Text txtVicSub;
+        public Button btnRestart;
 
-        [Header("Podium Mech Switcher")]
-        [SerializeField] private GameObject mechSelectPanel;
-        [SerializeField] private Button btnPrevMech;
-        [SerializeField] private Button btnNextMech;
-        [SerializeField] private Text txtCurrentMech;
+        private string lastPrompt;
 
-        [Header("Hover Prompt")]
-        [SerializeField] private Text txtHoverPrompt;
-
-        [Header("Workbench Panel")]
-        [SerializeField] private GameObject wbPanel;
-        [SerializeField] private Text txtWbTitle;
-        [SerializeField] private Text txtWbInfo;
-        [SerializeField] private Button btnRotYM, btnRotYP, btnRotPM, btnRotPP, btnResetRotation;
-        [SerializeField] private Button btnFinish, btnSwap, btnExit;
-
-        [Header("Victory Screen")]
-        [SerializeField] private GameObject victoryPanel;
-
-        private void Start()
+        private void Awake()
         {
-            if (btnTurnLeft != null) btnTurnLeft.onClick.AddListener(() => RoomCamera.Instance?.TurnLeft());
-            if (btnTurnRight != null) btnTurnRight.onClick.AddListener(() => RoomCamera.Instance?.TurnRight());
+            game ??= GameManager.Instance ?? FindAnyObjectByType<GameManager>();
+            hangar ??= game?.hangar ?? FindAnyObjectByType<HangarMechManager>();
+            workbench ??= game?.workbench ?? FindAnyObjectByType<RepairWorkbench>();
+            jaeger ??= game?.jaeger ?? FindAnyObjectByType<JaegerProject>();
+            roomCamera ??= game?.roomCamera ?? FindAnyObjectByType<RoomCamera>();
+            raycaster ??= game?.raycaster ?? FindAnyObjectByType<PlayerRaycaster>();
 
-            if (btnPrevMech != null) btnPrevMech.onClick.AddListener(() => HangarMechManager.Instance?.PrevMech());
-            if (btnNextMech != null) btnNextMech.onClick.AddListener(() => HangarMechManager.Instance?.NextMech());
+            if (btnTurnLeft != null) { btnTurnLeft.onClick.RemoveAllListeners(); btnTurnLeft.onClick.AddListener(() => roomCamera?.TurnLeft()); }
+            if (btnTurnRight != null) { btnTurnRight.onClick.RemoveAllListeners(); btnTurnRight.onClick.AddListener(() => roomCamera?.TurnRight()); }
+            if (btnPrevMech != null) { btnPrevMech.onClick.RemoveAllListeners(); btnPrevMech.onClick.AddListener(() => { game?.PlaySfx(Sfx.Click); hangar?.PrevMech(); }); }
+            if (btnNextMech != null) { btnNextMech.onClick.RemoveAllListeners(); btnNextMech.onClick.AddListener(() => { game?.PlaySfx(Sfx.Click); hangar?.NextMech(); }); }
+            if (btnRechargeBattery != null) { btnRechargeBattery.onClick.RemoveAllListeners(); btnRechargeBattery.onClick.AddListener(() => { hangar?.RechargeCurrentMech(); UpdateMechInfo(); }); }
+            if (btnRestart != null) { btnRestart.onClick.RemoveAllListeners(); btnRestart.onClick.AddListener(() => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex)); }
+        }
 
-            if (btnRotYM != null) btnRotYM.onClick.AddListener(() => RepairWorkbench.Instance?.RotateYaw(-30f));
-            if (btnRotYP != null) btnRotYP.onClick.AddListener(() => RepairWorkbench.Instance?.RotateYaw(30f));
-            if (btnRotPM != null) btnRotPM.onClick.AddListener(() => RepairWorkbench.Instance?.RotatePitch(-20f));
-            if (btnRotPP != null) btnRotPP.onClick.AddListener(() => RepairWorkbench.Instance?.RotatePitch(20f));
-            if (btnResetRotation != null) btnResetRotation.onClick.AddListener(() => RepairWorkbench.Instance?.ResetRotation());
+        private void Start() => HookEvents(true);
+        private void OnEnable() => HookEvents(true);
+        private void OnDisable() => HookEvents(false);
 
-            if (btnFinish != null) btnFinish.onClick.AddListener(() => RepairWorkbench.Instance?.FinishWork());
-            if (btnSwap != null) btnSwap.onClick.AddListener(() => RepairWorkbench.Instance?.CycleModule());
-            if (btnExit != null) btnExit.onClick.AddListener(() => RepairWorkbench.Instance?.CancelWork());
-
-            if (GameManager.Instance != null)
+        private void HookEvents(bool subscribe)
+        {
+            if (game != null)
             {
-                GameManager.Instance.OnResourcesChanged += (c, a) => UpdateResources(c, a);
-                GameManager.Instance.OnGameWon += () => { if (victoryPanel != null) victoryPanel.SetActive(true); };
+                game.OnResourcesChanged -= OnResourcesChanged;
+                game.OnBaseHpChanged -= OnBaseHpChanged;
+                game.OnJaegerProgressChanged -= OnJaegerChanged;
+                game.OnViewChanged -= HandleViewChanged;
+                game.OnGameWon -= ShowVictory;
+                game.OnGameLost -= ShowDefeat;
+
+                if (subscribe)
+                {
+                    game.OnResourcesChanged += OnResourcesChanged;
+                    game.OnBaseHpChanged += OnBaseHpChanged;
+                    game.OnJaegerProgressChanged += OnJaegerChanged;
+                    game.OnViewChanged += HandleViewChanged;
+                    game.OnGameWon += ShowVictory;
+                    game.OnGameLost += ShowDefeat;
+                }
             }
+
+            if (hangar != null)
+            {
+                hangar.OnMechSwitched -= HandleMechSwitched;
+                if (subscribe) hangar.OnMechSwitched += HandleMechSwitched;
+            }
+
+            if (workbench != null)
+            {
+                workbench.OnWorkChanged -= UpdateWorkbenchInfo;
+                if (subscribe) workbench.OnWorkChanged += UpdateWorkbenchInfo;
+            }
+
+            if (subscribe) RefreshAll();
         }
 
         private void Update()
         {
-            if (txtHoverPrompt != null && PlayerRaycaster.Instance != null)
-                txtHoverPrompt.text = PlayerRaycaster.Instance.CurrentPrompt;
-
-            if (GameManager.Instance == null) return;
-
-            bool isHangar = GameManager.Instance.CurrentView == RoomView.Hangar;
-            bool isDispatch = GameManager.Instance.CurrentView == RoomView.DispatchConsole;
-            bool isWb = GameManager.Instance.CurrentView == RoomView.WorkbenchFocus;
-
-            if (wbPanel != null) wbPanel.SetActive(isWb);
-            if (btnTurnLeft != null)
+            if (game != null && game.CurrentView == RoomView.Hangar)
             {
-                btnTurnLeft.gameObject.SetActive(!isWb);
-                var t = btnTurnLeft.GetComponentInChildren<Text>();
-                if (t != null) t.text = isHangar ? "◀ Рубка (Q)" : "◀ Ангар (Q)";
-            }
-            if (btnTurnRight != null)
-            {
-                btnTurnRight.gameObject.SetActive(!isWb);
-                var t = btnTurnRight.GetComponentInChildren<Text>();
-                if (t != null) t.text = isHangar ? "Рубка ▶ (E)" : "Ангар ▶ (E)";
-            }
-            if (mechSelectPanel != null) mechSelectPanel.SetActive(isHangar);
-
-            if (txtRoomIndicator != null)
-            {
-                if (isHangar) txtRoomIndicator.text = "СЕКТОР: АНГАР [0°] | [Q/E - Рубка]";
-                else if (isDispatch) txtRoomIndicator.text = "СЕКТОР: РУБКА УПРАВЛЕНИЯ [180°] | [Q/E - Ангар]";
-                else txtRoomIndicator.text = "РЕЖИМ: ВЕРСТАК ТО";
+                if (GameInput.PrevMech) hangar?.PrevMech();
+                if (GameInput.NextMech) hangar?.NextMech();
             }
 
-            if (isHangar && HangarMechManager.Instance != null)
+            string prompt = raycaster != null ? raycaster.CurrentPrompt : "";
+            if (prompt != lastPrompt)
             {
-                bool left = false, right = false;
-#if ENABLE_INPUT_SYSTEM
-                if (Keyboard.current != null)
-                {
-                    left = Keyboard.current.leftArrowKey.wasPressedThisFrame || Keyboard.current.aKey.wasPressedThisFrame;
-                    right = Keyboard.current.rightArrowKey.wasPressedThisFrame || Keyboard.current.dKey.wasPressedThisFrame;
-                }
-#else
-                left = Input.GetKeyDown(KeyCode.LeftArrow) || Input.GetKeyDown(KeyCode.A);
-                right = Input.GetKeyDown(KeyCode.RightArrow) || Input.GetKeyDown(KeyCode.D);
-#endif
-                if (left) HangarMechManager.Instance.PrevMech();
-                if (right) HangarMechManager.Instance.NextMech();
-
-                var cur = HangarMechManager.Instance.CurrentMech;
-                if (txtCurrentMech != null && cur != null)
-                {
-                    string status = cur.isDeployed ? "В БОЮ В ГОРОДЕ" : $"{cur.currentHp:F0}% HP";
-                    txtCurrentMech.text = $"◀ РОБОТ [{HangarMechManager.Instance.CurrentIndex + 1}/{HangarMechManager.Instance.Mechs.Count}]: {cur.mechName} ({status}) ▶";
-                }
+                lastPrompt = prompt;
+                SetPrompt(prompt);
             }
 
-            if (isWb && RepairWorkbench.Instance != null)
-            {
-                string name = RepairWorkbench.Instance.CurrentItemName ?? "Модуль";
-                if (txtWbTitle != null) txtWbTitle.text = $"🔧 ВЕРСТАК: {name}";
-                if (txtWbInfo != null) txtWbInfo.text = RepairWorkbench.Instance.RepairStepInfo;
-                if (btnSwap != null) btnSwap.gameObject.SetActive(!RepairWorkbench.Instance.IsJaegerModule);
-            }
+            if (mechSelectPanel != null && mechSelectPanel.activeSelf)
+                UpdateMechInfo();
         }
 
-        private void UpdateResources(int credits, int alloy)
+        public void SetPrompt(string text)
         {
-            if (txtResources != null) txtResources.text = $"КРЕДИТЫ: {credits} ¢   |   СПЛАВ: {alloy} т.";
+            if (txtHoverPrompt == null) return;
+            if (!string.IsNullOrEmpty(text))
+            {
+                txtHoverPrompt.text = text;
+                return;
+            }
+
+            RoomView view = game != null ? game.CurrentView : RoomView.Hangar;
+            txtHoverPrompt.text = view switch
+            {
+                RoomView.Hangar => "A / D — смена робота  •  Клик по детали — ремонт  •  Q / E — пульт",
+                RoomView.DispatchConsole => "Клик по радару — высадка / приказ  •  Tab — оружейная  •  Q / E — ангар",
+                _ => "ПКМ — вращение  •  Колесо — масштаб  •  Пробел — готово"
+            };
+        }
+
+        public void RefreshAll()
+        {
+            if (game != null)
+            {
+                RefreshTopBar();
+                HandleViewChanged(game.CurrentView);
+            }
+            UpdateMechInfo();
+            UpdateWorkbenchInfo();
+            SetPrompt("");
+        }
+
+        private void OnResourcesChanged(int c, int a) => RefreshTopBar();
+        private void OnBaseHpChanged(float hp, float max) => RefreshTopBar();
+        private void OnJaegerChanged(float p) => RefreshTopBar();
+        private void HandleMechSwitched(int idx) => UpdateMechInfo();
+
+        private void RefreshTopBar()
+        {
+            if (txtResources == null || game == null) return;
+            string jStr = jaeger != null ? $"{jaeger.CurrentStage}/{jaeger.TotalStages}" : "0/5";
+            txtResources.text = $"Кредиты: {game.Credits}   |   Сплав: {game.Alloy}   |   База: {game.BaseHp:F0}%   |   Егерь: {jStr}";
+        }
+
+        private void HandleViewChanged(RoomView view)
+        {
+            if (txtRoomIndicator != null)
+            {
+                txtRoomIndicator.text = view switch
+                {
+                    RoomView.Hangar => "Ангар",
+                    RoomView.DispatchConsole => "Пульт",
+                    _ => "Верстак"
+                };
+            }
+
+            bool showNav = view != RoomView.WorkbenchFocus;
+            if (btnTurnLeft != null) btnTurnLeft.gameObject.SetActive(showNav);
+            if (btnTurnRight != null) btnTurnRight.gameObject.SetActive(showNav);
+
+            if (showNav)
+            {
+                string label = view == RoomView.Hangar ? "Пульт" : "Ангар";
+                var lTxt = btnTurnLeft?.GetComponentInChildren<Text>();
+                var rTxt = btnTurnRight?.GetComponentInChildren<Text>();
+                if (lTxt != null) lTxt.text = $"◄ {label} (Q)";
+                if (rTxt != null) rTxt.text = $"{label} (E) ►";
+            }
+
+            if (mechSelectPanel != null) mechSelectPanel.SetActive(view == RoomView.Hangar);
+            if (wbPanel != null) wbPanel.SetActive(view == RoomView.WorkbenchFocus);
+            if (view == RoomView.WorkbenchFocus) UpdateWorkbenchInfo();
+            SetPrompt("");
+        }
+
+        private void UpdateWorkbenchInfo()
+        {
+            if (workbench == null || !workbench.HasItem) return;
+            if (txtWbTitle != null)
+            {
+                string action = workbench.CurrentJaegerModule != null ? "Сборка Егеря" : "Ремонт";
+                txtWbTitle.text = $"{action}: {workbench.CurrentItemName}";
+            }
+            if (txtWbInfo != null) txtWbInfo.text = workbench.RepairStepInfo;
+        }
+
+        private void UpdateMechInfo()
+        {
+            if (hangar?.CurrentMech == null || txtCurrentMech == null) return;
+
+            var m = hangar.CurrentMech;
+            if (m.isDeployed)
+            {
+                txtCurrentMech.text = $"{m.mechName} [{hangar.CurrentIndex + 1}/{hangar.Mechs.Count}] — в бою";
+                if (btnRechargeBattery != null) btnRechargeBattery.gameObject.SetActive(false);
+                return;
+            }
+
+            txtCurrentMech.text = $"{m.mechName} [{hangar.CurrentIndex + 1}/{hangar.Mechs.Count}]  •  ХП {m.HpPercent:F0}%  •  Бат. {m.currentEnergy:F0}%";
+            if (btnRechargeBattery != null) btnRechargeBattery.gameObject.SetActive(m.currentEnergy < m.maxEnergy * 0.99f);
+        }
+
+        private void ShowVictory() => ShowEndPanel("Проект «Егерь» завершён", "Егерь собран и готов к выходу из ангара.");
+        private void ShowDefeat() => ShowEndPanel("База разрушена", "Противник прорвал периметр обороны.");
+
+        private void ShowEndPanel(string title, string sub)
+        {
+            if (victoryPanel == null) return;
+            victoryPanel.SetActive(true);
+            if (txtVicTitle != null) txtVicTitle.text = title;
+            if (txtVicSub != null) txtVicSub.text = sub;
         }
     }
 }
