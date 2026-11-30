@@ -55,7 +55,9 @@ half3 ShadeSingleLight(ToonSurfaceData surfaceData, ToonLightingData lightingDat
 
     // saturate() light.color to prevent over bright
     // additional light reduce intensity since it is additive
-    return saturate(light.color) * lightAttenuationRGB * (isAdditionalLight ? 0.25 : 1);
+    return saturate(light.color) * lightAttenuationRGB * (isAdditionalLight ? 10 : 1);
+    if (isAdditionalLight)
+        return lightAttenuationRGB; // Покажет итоговый цвет затухания
 }
 
 half3 ShadeEmission(ToonSurfaceData surfaceData, ToonLightingData lightingData)

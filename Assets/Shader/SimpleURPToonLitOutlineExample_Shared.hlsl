@@ -356,23 +356,18 @@ half3 ShadeAllLights(ToonSurfaceData surfaceData, ToonLightingData lightingData)
     // All additional lights
 
     half3 additionalLightSumResult = 0;
-
+        InputData inputData = (InputData) 0;
+        inputData.positionWS = lightingData.positionWS;
+        inputData.normalWS = lightingData.normalWS;
+        inputData.viewDirectionWS = lightingData.viewDirectionWS;
 #ifdef _ADDITIONAL_LIGHTS
-    // Returns the amount of lights affecting the object being renderer.
-    // These lights are culled per-object in the forward renderer of URP.
-    int additionalLightsCount = GetAdditionalLightsCount();
-    for (int i = 0; i < additionalLightsCount; ++i)
-    {
-        // Similar to GetMainLight(), but it takes a for-loop index. This figures out the
-        // per-object light index and samples the light buffer accordingly to initialized the
-        // Light struct. If ADDITIONAL_LIGHT_CALCULATE_SHADOWS is defined it will also compute shadows.
-        int perObjectLightIndex = GetPerObjectLightIndex(i);
-        Light light = GetAdditionalPerObjectLight(perObjectLightIndex, lightingData.positionWS); // use original positionWS for lighting
-        light.shadowAttenuation = AdditionalLightRealtimeShadow(perObjectLightIndex, shadowTestPosWS); // use offseted positionWS for shadow test
-
-        // Different function used to shade additional lights.
+    uint pixelLightCount = GetAdditionalLightsCount();
+    
+    // В новых версиях URP необходимо использовать макрос LIGHT_LOOP_BEGIN
+    LIGHT_LOOP_BEGIN(pixelLightCount)
+        Light light = GetAdditionalLight(lightIndex, lightingData.positionWS, half4(1,1,1,1));
         additionalLightSumResult += ShadeSingleLight(surfaceData, lightingData, light, true);
-    }
+    LIGHT_LOOP_END
 #endif
     //==============================================================================================
 
