@@ -12,7 +12,7 @@ namespace HangarGame.Dispatch
         public DamageType weakAgainst;
         public float hp = 70f;
         public float maxHp = 70f;
-        public float speed = 13f;
+        public float speed = 10f;
         public float attackPower = 9f;
         public int rewardCredits = 95;
         public int rewardAlloy = 45;
